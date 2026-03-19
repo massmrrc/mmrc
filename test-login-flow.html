@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Debug Login Flow</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    body { font-family: monospace; padding: 20px; background: #000; color: #0f0; }
+    .log { margin: 5px 0; padding: 5px; border-left: 3px solid #0f0; }
+    .error { color: #f00; border-color: #f00; }
+    .success { color: #0f0; border-color: #0f0; }
+    .info { color: #ff0; border-color: #ff0; }
+    button { margin: 10px 5px; padding: 10px; }
+    #logs { max-height: 80vh; overflow-y: auto; }
+  </style>
+</head>
+<body>
+  <h1>Login Flow Debug Test</h1>
+  <div>
+    <button onclick="testLogin()">1. Login</button>
+    <button onclick="testRealtimeSetup()">2. Setup Realtime</button>
+    <button onclick="testLoadData()">3. Load Data</button>
+    <button onclick="clearLogs()">Clear Logs</button>
+  </div>
+  <div id="logs"></div>
+
+  <script>
+    const SUPABASE_URL = 'https://aukqaytoixrcaueioied.supabase.co';
+    const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImF1a3FheXRvaXhyY2F1ZWlvaWVkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzExNzAwMTEsImV4cCI6MjA4Njc0NjAxMX0.8O5Plg-z28LQ6Nk_11lHmeThIp7PbtWVkRpcc3FBiXM';
+
+    const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    let channel = null;
+    let user = null;
+
+    function log(message, type = 'info') {
+      const div = document.createElement('div');
+      div.className = `log ${type}`;
+      div.textContent = `[${new Date().toISOString().split('T')[1]}] ${message}`;
+      document.getElementById('logs').appendChild(div);
+      console.log(message);
+    }
+
+    function clearLogs() {
+      document.getElementById('logs').innerHTML = '';
+    }
+
+    async function testLogin() {
+      log('=== TESTING LOGIN ===', 'info');
+      try {
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: 'test@example.com',
+          password: 'password123'
+        });
+
+        if (error) {
+          log(`Login failed: ${error.message}`, 'error');
+          return;
+        }
+
+        user = data.user;
+        log(`✓ Login successful: ${user.id}`, 'success');
+        log(`Session: ${data.session ? 'Present' : 'Missing'}`, 'info');
+      } catch (err) {
+        log(`Exception during login: ${err.message}`, 'error');
+      }
+    }
+
+    async function testRealtimeSetup() {
+      log('=== TESTING REALTIME SETUP ===', 'info');
+
+      if (!user) {
+        log('No user! Login first.', 'error');
+        return;
+      }
+
+      if (channel) {
+        log('Removing existing channel...', 'info');
+        await supabase.removeChannel(channel);
+        channel = null;
+      }
+
+      log(`Creating channel: dashboard-${user.id}`, 'info');
+      channel = supabase.channel(`dashboard-${user.id}`, {
+        config: { broadcast: { self: true } }
+      });
+
+      log('Registering postgres_changes listener...', 'info');
+      channel.on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'check_ins' },
+        (payload) => {
+          log(`🔔 CHECK-IN EVENT: ${payload.eventType}`, 'success');
+        }
+      );
+
+      log('Calling .subscribe()...', 'info');
+      const subscribePromise = channel.subscribe((status, err) => {
+        log(`📡 Subscription status: ${status}`, status === 'SUBSCRIBED' ? 'success' : 'error');
+        if (err) log(`Error: ${err.message}`, 'error');
+      });
+
+      log('Waiting for subscription promise...', 'info');
+      await subscribePromise;
+      log('Subscribe promise resolved!', 'success');
+
+      // Check status
+      setTimeout(() => {
+        log(`Channel state: ${channel.state}`, 'info');
+        log(`Channel socket connected: ${channel.socket?.isConnected()}`, 'info');
+      }, 100);
+    }
+
+    async function testLoadData() {
+      log('=== TESTING DATA LOAD ===', 'info');
+
+      try {
+        log('Loading check_ins...', 'info');
+        const { data, error } = await supabase
+          .from('check_ins')
+          .select('*, user_profile:profiles!check_ins_user_id_fkey(full_name)')
+          .is('checked_out_at', null)
+          .order('checked_in_at', { ascending: false });
+
+        if (error) {
+          log(`Error loading data: ${error.message}`, 'error');
+          return;
+        }
+
+        log(`✓ Loaded ${data.length} active check-ins`, 'success');
+        data.forEach(ci => {
+          log(`  - ${ci.user_profile?.full_name || 'Unknown'} (${ci.track_number})`, 'info');
+        });
+
+      } catch (err) {
+        log(`Exception during load: ${err.message}`, 'error');
+      }
+    }
+
+    // Auto-run on load
+    log('Page loaded. Use buttons above to test each step.', 'info');
+  </script>
+</body>
+</html>

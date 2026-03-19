@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Simple Realtime Test</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    body { font-family: monospace; padding: 20px; background: #000; color: #0f0; }
+    .log { background: #111; padding: 20px; margin: 20px 0; height: 400px; overflow-y: auto; border: 2px solid #0f0; }
+    button { background: #0f0; color: #000; border: none; padding: 15px 30px; cursor: pointer; margin: 10px; font-size: 16px; font-weight: bold; }
+    button:hover { background: #0c0; }
+    .event { color: #ff0; margin: 10px 0; padding: 10px; background: #222; }
+    .error { color: #f00; }
+    .success { color: #0ff; }
+  </style>
+</head>
+<body>
+  <h1>🔴 REALTIME TEST - LIVE</h1>
+  <p>This tests if Supabase Realtime is working at all</p>
+
+  <button onclick="testInsert()">INSERT a check-in (will trigger event)</button>
+  <button onclick="testUpdate()">UPDATE a check-in (will trigger event)</button>
+  <button onclick="clearLog()">Clear Log</button>
+
+  <div id="log" class="log"></div>
+
+  <script type="module">
+    const SUPABASE_URL = 'https://aukqaytoixrcaueioied.supabase.co';
+    const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImF1a3FheXRvaXhyY2F1ZWlvaWVkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzExNzAwMTEsImV4cCI6MjA4Njc0NjAxMX0.8O5Plg-z28LQ6Nk_11lHmeThIp7PbtWVkRpcc3FBiXM';
+
+    const { createClient } = supabase;
+    const client = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    const logDiv = document.getElementById('log');
+    let lastInsertId = null;
+
+    function log(message, className = '') {
+      const time = new Date().toLocaleTimeString();
+      const div = document.createElement('div');
+      div.className = className;
+      div.textContent = `[${time}] ${message}`;
+      logDiv.appendChild(div);
+      logDiv.scrollTop = logDiv.scrollHeight;
+      console.log(message);
+    }
+
+    window.clearLog = () => {
+      logDiv.innerHTML = '';
+    };
+
+    // First, sign in as a user
+    log('🔐 Signing in as Joseph...', 'success');
+
+    const { data: authData, error: authError } = await client.auth.signInWithPassword({
+      email: 'josephmoreton1994@gmail.com',
+      password: 'password123'
+    });
+
+    if (authError) {
+      log(`❌ Auth error: ${authError.message}`, 'error');
+    } else {
+      log(`✅ Signed in as: ${authData.user.email}`, 'success');
+      log(`   User ID: ${authData.user.id}`, 'success');
+    }
+
+    // Set up realtime subscription
+    log('🔌 Setting up realtime subscription...', 'success');
+
+    const channel = client
+      .channel('test-channel')
+      .on('postgres_changes',
+        { event: '*', schema: 'public', table: 'check_ins' },
+        (payload) => {
+          log('🔔🔔🔔 EVENT RECEIVED! 🔔🔔🔔', 'event');
+          log(`   Type: ${payload.eventType}`, 'event');
+          log(`   Table: ${payload.table}`, 'event');
+          log(`   Data: ${JSON.stringify(payload.new || payload.old)}`, 'event');
+        }
+      )
+      .subscribe((status, err) => {
+        if (err) {
+          log(`❌ Subscription error: ${err.message}`, 'error');
+        }
+        log(`📡 Subscription status: ${status}`, status === 'SUBSCRIBED' ? 'success' : '');
+      });
+
+    // Test insert function
+    window.testInsert = async () => {
+      log('🚀 Inserting a new check-in...', 'success');
+
+      try {
+        // Get a track first
+        const { data: tracks } = await client
+          .from('tracks')
+          .select('id, layout_id, track_name')
+          .limit(1)
+          .single();
+
+        if (!tracks) {
+          log('❌ No tracks found', 'error');
+          return;
+        }
+
+        log(`   Using track: ${tracks.track_name}`, 'success');
+
+        const { data, error } = await client
+          .from('check_ins')
+          .insert({
+            user_id: authData.user.id,
+            layout_id: tracks.layout_id,
+            track_id: tracks.id
+          })
+          .select()
+          .single();
+
+        if (error) {
+          log(`❌ Insert error: ${error.message}`, 'error');
+        } else {
+          lastInsertId = data.id;
+          log(`✅ Inserted check-in ID: ${data.id}`, 'success');
+          log('⏳ Waiting for realtime event...', 'success');
+        }
+      } catch (err) {
+        log(`❌ Exception: ${err.message}`, 'error');
+      }
+    };
+
+    // Test update function
+    window.testUpdate = async () => {
+      if (!lastInsertId) {
+        log('⚠️ No check-in to update. Insert one first!', 'error');
+        return;
+      }
+
+      log('🚀 Updating the last check-in...', 'success');
+
+      try {
+        const { error } = await client
+          .from('check_ins')
+          .update({ checked_out_at: new Date().toISOString() })
+          .eq('id', lastInsertId);
+
+        if (error) {
+          log(`❌ Update error: ${error.message}`, 'error');
+        } else {
+          log(`✅ Updated check-in ID: ${lastInsertId}`, 'success');
+          log('⏳ Waiting for realtime event...', 'success');
+        }
+      } catch (err) {
+        log(`❌ Exception: ${err.message}`, 'error');
+      }
+    };
+
+    log('✅ Ready! Click INSERT button to test realtime events.', 'success');
+  </script>
+</body>
+</html>

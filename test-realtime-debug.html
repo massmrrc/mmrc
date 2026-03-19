@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Realtime Debug Test</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+  <h1>Realtime Debug Test</h1>
+  <div id="status">Initializing...</div>
+  <div id="logs" style="margin-top: 20px; font-family: monospace; white-space: pre;"></div>
+
+  <script type="module">
+    const { createClient } = supabase;
+
+    // Load env from .env file
+    const response = await fetch('/.env');
+    const envText = await response.text();
+    const env = {};
+    envText.split('\n').forEach(line => {
+      const [key, value] = line.split('=');
+      if (key && value) {
+        env[key.trim()] = value.trim().replace(/['"]/g, '');
+      }
+    });
+
+    const supabaseUrl = env.VITE_SUPABASE_URL;
+    const supabaseKey = env.VITE_SUPABASE_ANON_KEY;
+
+    const statusDiv = document.getElementById('status');
+    const logsDiv = document.getElementById('logs');
+
+    function log(message) {
+      const timestamp = new Date().toLocaleTimeString();
+      logsDiv.textContent += `[${timestamp}] ${message}\n`;
+      console.log(message);
+    }
+
+    log(`Connecting to: ${supabaseUrl}`);
+
+    const client = createClient(supabaseUrl, supabaseKey, {
+      realtime: {
+        params: {
+          eventsPerSecond: 50
+        }
+      }
+    });
+
+    log('Client created');
+
+    // First, sign in
+    const { data: authData, error: authError } = await client.auth.getSession();
+
+    if (authError) {
+      log(`Auth error: ${authError.message}`);
+      statusDiv.textContent = 'Not authenticated - please log in first';
+    } else if (!authData.session) {
+      log('No session found');
+      statusDiv.textContent = 'Not authenticated - please log in first';
+    } else {
+      log(`Authenticated as: ${authData.session.user.email}`);
+      statusDiv.textContent = `Authenticated as: ${authData.session.user.email}`;
+
+      // Set up realtime channel
+      log('Setting up realtime channel...');
+
+      const channel = client
+        .channel('test-channel')
+        .on('postgres_changes',
+          { event: '*', schema: 'public', table: 'club_check_ins' },
+          (payload) => {
+            log(`REALTIME EVENT: ${payload.eventType} on club_check_ins`);
+            log(JSON.stringify(payload, null, 2));
+          }
+        )
+        .on('postgres_changes',
+          { event: '*', schema: 'public', table: 'check_ins' },
+          (payload) => {
+            log(`REALTIME EVENT: ${payload.eventType} on check_ins`);
+            log(JSON.stringify(payload, null, 2));
+          }
+        )
+        .on('postgres_changes',
+          { event: '*', schema: 'public', table: 'layouts' },
+          (payload) => {
+            log(`REALTIME EVENT: ${payload.eventType} on layouts`);
+            log(JSON.stringify(payload, null, 2));
+          }
+        )
+        .subscribe((status, error) => {
+          log(`Subscription status: ${status}`);
+          if (error) {
+            log(`Subscription error: ${JSON.stringify(error)}`);
+          }
+          if (status === 'SUBSCRIBED') {
+            log('✅ Successfully subscribed to realtime updates!');
+            log('Now make changes in another tab and watch for updates here');
+          }
+        });
+
+      log('Subscription initiated');
+    }
+  </script>
+</body>
+</html>

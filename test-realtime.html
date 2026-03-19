@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Realtime Test</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    body { font-family: monospace; padding: 20px; background: #1a1a1a; color: #00ff00; }
+    .log { margin: 5px 0; padding: 5px; background: #2a2a2a; border-left: 3px solid #00ff00; }
+    .error { border-left-color: #ff0000; color: #ff0000; }
+    .success { border-left-color: #00ff00; color: #00ff00; }
+    .info { border-left-color: #0099ff; color: #0099ff; }
+    button { background: #00ff00; color: #000; border: none; padding: 10px 20px; margin: 5px; cursor: pointer; font-weight: bold; }
+    button:hover { background: #00cc00; }
+    #status { font-size: 24px; margin: 20px 0; padding: 10px; background: #2a2a2a; }
+  </style>
+</head>
+<body>
+  <h1>Inventory Realtime Test</h1>
+  <div id="status">Status: Initializing...</div>
+  <div>
+    <button onclick="testCheckout()">Test Checkout Item</button>
+    <button onclick="testCheckin()">Test Checkin Item</button>
+    <button onclick="testUpdateItem()">Test Update Item Quantity</button>
+    <button onclick="manualRefresh()">Manual Refresh Data</button>
+  </div>
+  <div id="logs"></div>
+
+  <script type="module">
+    // Load env vars
+    const SUPABASE_URL = import.meta.env?.VITE_SUPABASE_URL || 'YOUR_SUPABASE_URL';
+    const SUPABASE_ANON_KEY = import.meta.env?.VITE_SUPABASE_ANON_KEY || 'YOUR_ANON_KEY';
+
+    // Read from .env file inline for testing
+    const envUrl = 'https://rcyiwqewmknydqptobqq.supabase.co';
+    const envKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJjeWl3cWV3bWtueWRxcHRvYnFxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Mzk1NzU3MjEsImV4cCI6MjA1NTE1MTcyMX0.QA4SLfZ4bPy1bgxPJsIvTbp3NLCvnSJ9eVoFtojTqwE';
+
+    const supabase = window.supabase.createClient(envUrl, envKey);
+
+    let testItemId = null;
+    let testUserId = null;
+    let inventoryData = {};
+
+    function log(message, type = 'info') {
+      const logDiv = document.createElement('div');
+      logDiv.className = `log ${type}`;
+      logDiv.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
+      document.getElementById('logs').prepend(logDiv);
+      console.log(message);
+    }
+
+    function updateStatus(msg, type = 'info') {
+      const status = document.getElementById('status');
+      status.textContent = msg;
+      status.style.color = type === 'error' ? '#ff0000' : type === 'success' ? '#00ff00' : '#0099ff';
+    }
+
+    async function loadInventoryData() {
+      log('Loading inventory data...', 'info');
+
+      const { data: items, error: itemsError } = await supabase
+        .from('inventory_items')
+        .select('*')
+        .order('name');
+
+      if (itemsError) {
+        log(`Error loading items: ${itemsError.message}`, 'error');
+        return;
+      }
+
+      const { data: checkouts, error: checkoutsError } = await supabase
+        .from('inventory_checkouts')
+        .select('*')
+        .eq('status', 'checked_out');
+
+      if (checkoutsError) {
+        log(`Error loading checkouts: ${checkoutsError.message}`, 'error');
+        return;
+      }
+
+      // Calculate checked out counts
+      const checkoutCounts = {};
+      checkouts.forEach(checkout => {
+        checkoutCounts[checkout.item_id] = (checkoutCounts[checkout.item_id] || 0) + checkout.quantity;
+      });
+
+      // Store data
+      inventoryData = {};
+      items.forEach(item => {
+        const checkedOut = checkoutCounts[item.id] || 0;
+        const available = item.quantity - checkedOut;
+        inventoryData[item.id] = {
+          ...item,
+          checkedOut,
+          available
+        };
+      });
+
+      log(`Loaded ${items.length} items`, 'success');
+      items.forEach(item => {
+        const data = inventoryData[item.id];
+        log(`  - ${item.name}: Total=${item.quantity}, Out=${data.checkedOut}, Available=${data.available}`, 'info');
+      });
+
+      // Set test item
+      if (items.length > 0) {
+        testItemId = items[0].id;
+        log(`Using test item: ${items[0].name} (${testItemId})`, 'success');
+      }
+
+      updateStatus(`Inventory loaded: ${items.length} items`, 'success');
+    }
+
+    async function setupRealtime() {
+      log('Setting up realtime subscriptions...', 'info');
+
+      const channel = supabase.channel('inventory-test')
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'inventory_items' },
+          (payload) => {
+            log(`🔥 INVENTORY_ITEMS CHANGE: ${payload.eventType}`, 'success');
+            log(`   Data: ${JSON.stringify(payload.new || payload.old)}`, 'info');
+            manualRefresh();
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'inventory_checkouts' },
+          (payload) => {
+            log(`🔥 INVENTORY_CHECKOUTS CHANGE: ${payload.eventType}`, 'success');
+            log(`   Data: ${JSON.stringify(payload.new || payload.old)}`, 'info');
+            manualRefresh();
+          }
+        )
+        .subscribe((status) => {
+          log(`Subscription status: ${status}`, status === 'SUBSCRIBED' ? 'success' : 'error');
+          if (status === 'SUBSCRIBED') {
+            updateStatus('✓ Realtime Connected', 'success');
+          }
+        });
+
+      log('Realtime setup complete', 'success');
+    }
+
+    async function getTestUser() {
+      const { data: profiles } = await supabase
+        .from('profiles')
+        .select('id')
+        .limit(1)
+        .maybeSingle();
+
+      if (profiles) {
+        testUserId = profiles.id;
+        log(`Using test user: ${testUserId}`, 'success');
+      } else {
+        log('No test user found', 'error');
+      }
+    }
+
+    window.testCheckout = async function() {
+      if (!testItemId || !testUserId) {
+        log('No test item or user available', 'error');
+        return;
+      }
+
+      log('--- TESTING CHECKOUT ---', 'info');
+      const before = inventoryData[testItemId];
+      log(`Before: Available=${before.available}, CheckedOut=${before.checkedOut}`, 'info');
+
+      const { data, error } = await supabase
+        .from('inventory_checkouts')
+        .insert({
+          item_id: testItemId,
+          user_id: testUserId,
+          quantity: 1,
+          status: 'checked_out'
+        })
+        .select()
+        .single();
+
+      if (error) {
+        log(`Checkout failed: ${error.message}`, 'error');
+      } else {
+        log(`Checkout successful! ID: ${data.id}`, 'success');
+        log('Waiting 2 seconds for realtime update...', 'info');
+
+        setTimeout(() => {
+          const after = inventoryData[testItemId];
+          log(`After: Available=${after.available}, CheckedOut=${after.checkedOut}`, 'info');
+
+          if (after.checkedOut > before.checkedOut) {
+            log('✓ REALTIME UPDATE WORKED!', 'success');
+            updateStatus('✓ Realtime is working!', 'success');
+          } else {
+            log('✗ REALTIME UPDATE FAILED!', 'error');
+            updateStatus('✗ Realtime is NOT working!', 'error');
+          }
+        }, 2000);
+      }
+    };
+
+    window.testCheckin = async function() {
+      if (!testItemId) {
+        log('No test item available', 'error');
+        return;
+      }
+
+      log('--- TESTING CHECKIN ---', 'info');
+
+      const { data: checkout } = await supabase
+        .from('inventory_checkouts')
+        .select('*')
+        .eq('item_id', testItemId)
+        .eq('status', 'checked_out')
+        .limit(1)
+        .maybeSingle();
+
+      if (!checkout) {
+        log('No checkout found to check back in', 'error');
+        return;
+      }
+
+      const before = inventoryData[testItemId];
+      log(`Before: Available=${before.available}, CheckedOut=${before.checkedOut}`, 'info');
+
+      const { error } = await supabase
+        .from('inventory_checkouts')
+        .update({
+          status: 'checked_in',
+          checked_in_at: new Date().toISOString()
+        })
+        .eq('id', checkout.id);
+
+      if (error) {
+        log(`Checkin failed: ${error.message}`, 'error');
+      } else {
+        log(`Checkin successful!`, 'success');
+        log('Waiting 2 seconds for realtime update...', 'info');
+
+        setTimeout(() => {
+          const after = inventoryData[testItemId];
+          log(`After: Available=${after.available}, CheckedOut=${after.checkedOut}`, 'info');
+
+          if (after.checkedOut < before.checkedOut) {
+            log('✓ REALTIME UPDATE WORKED!', 'success');
+            updateStatus('✓ Realtime is working!', 'success');
+          } else {
+            log('✗ REALTIME UPDATE FAILED!', 'error');
+            updateStatus('✗ Realtime is NOT working!', 'error');
+          }
+        }, 2000);
+      }
+    };
+
+    window.testUpdateItem = async function() {
+      if (!testItemId) {
+        log('No test item available', 'error');
+        return;
+      }
+
+      log('--- TESTING ITEM UPDATE ---', 'info');
+      const before = inventoryData[testItemId];
+      const newQty = before.quantity + 1;
+      log(`Before: Quantity=${before.quantity}`, 'info');
+
+      const { error } = await supabase
+        .from('inventory_items')
+        .update({ quantity: newQty })
+        .eq('id', testItemId);
+
+      if (error) {
+        log(`Update failed: ${error.message}`, 'error');
+      } else {
+        log(`Update successful! New quantity: ${newQty}`, 'success');
+        log('Waiting 2 seconds for realtime update...', 'info');
+
+        setTimeout(() => {
+          const after = inventoryData[testItemId];
+          log(`After: Quantity=${after.quantity}`, 'info');
+
+          if (after.quantity === newQty) {
+            log('✓ REALTIME UPDATE WORKED!', 'success');
+            updateStatus('✓ Realtime is working!', 'success');
+          } else {
+            log('✗ REALTIME UPDATE FAILED!', 'error');
+            updateStatus('✗ Realtime is NOT working!', 'error');
+          }
+        }, 2000);
+      }
+    };
+
+    window.manualRefresh = loadInventoryData;
+
+    // Initialize
+    (async () => {
+      log('Starting realtime test...', 'info');
+      await getTestUser();
+      await loadInventoryData();
+      await setupRealtime();
+      log('Test ready! Click buttons to test realtime updates.', 'success');
+      updateStatus('Ready for testing', 'success');
+    })();
+  </script>
+</body>
+</html>

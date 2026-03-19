@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Two User Realtime Test</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    body { font-family: monospace; padding: 20px; background: #1a1a1a; color: #00ff00; }
+    .user-section { border: 2px solid #00ff00; padding: 15px; margin: 10px 0; }
+    .log { background: #000; padding: 10px; margin: 10px 0; height: 300px; overflow-y: auto; font-size: 12px; }
+    button { background: #00ff00; color: #000; border: none; padding: 10px 20px; cursor: pointer; margin: 5px; }
+    button:hover { background: #00cc00; }
+    .event { color: #ffff00; margin: 5px 0; }
+    .error { color: #ff0000; }
+  </style>
+</head>
+<body>
+  <h1>🔴 LIVE TWO-USER REALTIME TEST</h1>
+
+  <div class="user-section">
+    <h2>👤 GABRIELLE'S DASHBOARD (Viewer)</h2>
+    <div id="gabrielle-log" class="log"></div>
+  </div>
+
+  <div class="user-section">
+    <h2>👤 JOSEPH (Actor)</h2>
+    <button onclick="josephCheckIn()">✅ Joseph Check Into Track</button>
+    <button onclick="josephCheckOut()">❌ Joseph Check Out</button>
+    <div id="joseph-log" class="log"></div>
+  </div>
+
+  <script type="module">
+    const SUPABASE_URL = 'https://aukqaytoixrcaueioied.supabase.co';
+    const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImF1a3FheXRvaXhyY2F1ZWlvaWVkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzExNzAwMTEsImV4cCI6MjA4Njc0NjAxMX0.8O5Plg-z28LQ6Nk_11lHmeThIp7PbtWVkRpcc3FBiXM';
+
+    const GABRIELLE_ID = '9f90e902-2e3a-4fd8-912b-eba1e2ed1c6b';
+    const JOSEPH_ID = '1d803615-947d-42a0-993a-e1d2f0de1378';
+
+    let josephCheckInId = null;
+
+    const { createClient } = supabase;
+    const supabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    function log(element, message, isError = false, isEvent = false) {
+      const time = new Date().toLocaleTimeString();
+      const className = isError ? 'error' : (isEvent ? 'event' : '');
+      element.innerHTML += `<div class="${className}">[${time}] ${message}</div>`;
+      element.scrollTop = element.scrollHeight;
+    }
+
+    const gabrielleLog = document.getElementById('gabrielle-log');
+    const josephLog = document.getElementById('joseph-log');
+
+    // GABRIELLE'S REALTIME SUBSCRIPTION
+    log(gabrielleLog, '🔌 Setting up Gabrielle\'s realtime subscription...');
+
+    const channel = supabaseClient
+      .channel('dashboard-updates')
+      .on('postgres_changes',
+        { event: '*', schema: 'public', table: 'check_ins' },
+        (payload) => {
+          log(gabrielleLog, `🔔 CHECK-IN EVENT RECEIVED!`, false, true);
+          log(gabrielleLog, `   Event: ${payload.eventType}`, false, true);
+          log(gabrielleLog, `   Data: ${JSON.stringify(payload.new || payload.old).substring(0, 100)}...`, false, true);
+        }
+      )
+      .on('postgres_changes',
+        { event: '*', schema: 'public', table: 'club_check_ins' },
+        (payload) => {
+          log(gabrielleLog, `🔔 CLUB CHECK-IN EVENT RECEIVED!`, false, true);
+          log(gabrielleLog, `   Event: ${payload.eventType}`, false, true);
+          log(gabrielleLog, `   User ID: ${payload.new?.user_id || payload.old?.user_id}`, false, true);
+        }
+      )
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          log(gabrielleLog, '✅ Gabrielle subscribed to realtime!');
+        } else {
+          log(gabrielleLog, `Status: ${status}`);
+        }
+      });
+
+    // JOSEPH'S ACTIONS
+    window.josephCheckIn = async () => {
+      log(josephLog, '🚀 Joseph checking into track...');
+
+      try {
+        // Get a random track
+        const { data: tracks, error: trackError } = await supabaseClient
+          .from('tracks')
+          .select('*')
+          .limit(1)
+          .single();
+
+        if (trackError) {
+          log(josephLog, `❌ Error fetching track: ${trackError.message}`, true);
+          return;
+        }
+
+        log(josephLog, `   Track: ${tracks.track_name} (ID: ${tracks.id})`);
+
+        // Check into track
+        const { data: checkIn, error: checkInError } = await supabaseClient
+          .from('check_ins')
+          .insert({
+            user_id: JOSEPH_ID,
+            layout_id: tracks.layout_id,
+            track_id: tracks.id
+          })
+          .select()
+          .single();
+
+        if (checkInError) {
+          log(josephLog, `❌ Error checking in: ${checkInError.message}`, true);
+          return;
+        }
+
+        josephCheckInId = checkIn.id;
+        log(josephLog, `✅ Joseph checked in! (ID: ${checkIn.id})`);
+
+        // Also do club check-in
+        const { error: clubError } = await supabaseClient
+          .from('club_check_ins')
+          .insert({
+            user_id: JOSEPH_ID
+          });
+
+        if (clubError) {
+          log(josephLog, `⚠️ Club check-in error: ${clubError.message}`, true);
+        } else {
+          log(josephLog, `✅ Joseph club checked in!`);
+        }
+
+      } catch (err) {
+        log(josephLog, `❌ Exception: ${err.message}`, true);
+      }
+    };
+
+    window.josephCheckOut = async () => {
+      if (!josephCheckInId) {
+        log(josephLog, '⚠️ Joseph is not checked in', true);
+        return;
+      }
+
+      log(josephLog, '🚀 Joseph checking out...');
+
+      try {
+        const { error } = await supabaseClient
+          .from('check_ins')
+          .update({ checked_out_at: new Date().toISOString() })
+          .eq('id', josephCheckInId);
+
+        if (error) {
+          log(josephLog, `❌ Error checking out: ${error.message}`, true);
+          return;
+        }
+
+        log(josephLog, `✅ Joseph checked out!`);
+        josephCheckInId = null;
+
+        // Update club check-in
+        const { error: clubError } = await supabaseClient
+          .from('club_check_ins')
+          .update({ checked_out_at: new Date().toISOString() })
+          .eq('user_id', JOSEPH_ID)
+          .is('checked_out_at', null);
+
+        if (clubError) {
+          log(josephLog, `⚠️ Club check-out error: ${clubError.message}`, true);
+        } else {
+          log(josephLog, `✅ Joseph club checked out!`);
+        }
+
+      } catch (err) {
+        log(josephLog, `❌ Exception: ${err.message}`, true);
+      }
+    };
+
+    log(gabrielleLog, '✅ Ready! Click buttons to test realtime updates.');
+    log(josephLog, '✅ Ready! Click a button above to perform actions.');
+  </script>
+</body>
+</html>

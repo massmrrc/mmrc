@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Realtime Diagnostic</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    body {
+      font-family: monospace;
+      padding: 20px;
+      max-width: 800px;
+      margin: 0 auto;
+    }
+    .log {
+      background: #f0f0f0;
+      padding: 10px;
+      margin: 10px 0;
+      border-radius: 4px;
+      white-space: pre-wrap;
+    }
+    .success { background: #d4edda; }
+    .error { background: #f8d7da; }
+    .info { background: #d1ecf1; }
+    button {
+      padding: 10px 20px;
+      margin: 5px;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <h1>Realtime Diagnostic Tool</h1>
+
+  <div>
+    <button onclick="testRealtimeConnection()">Test Realtime Connection</button>
+    <button onclick="testInsert()">Test Insert (Trigger Update)</button>
+    <button onclick="clearLogs()">Clear Logs</button>
+  </div>
+
+  <div id="logs"></div>
+
+  <script>
+    // PASTE YOUR SUPABASE CREDENTIALS HERE
+    const SUPABASE_URL = 'YOUR_SUPABASE_URL';
+    const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_ANON_KEY';
+
+    const { createClient } = supabase;
+    const supabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    let channel = null;
+
+    function log(message, type = 'info') {
+      const logsDiv = document.getElementById('logs');
+      const logEntry = document.createElement('div');
+      logEntry.className = `log ${type}`;
+      logEntry.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
+      logsDiv.insertBefore(logEntry, logsDiv.firstChild);
+    }
+
+    function clearLogs() {
+      document.getElementById('logs').innerHTML = '';
+    }
+
+    async function testRealtimeConnection() {
+      log('Starting realtime connection test...', 'info');
+
+      if (channel) {
+        await supabaseClient.removeChannel(channel);
+        log('Removed existing channel', 'info');
+      }
+
+      channel = supabaseClient
+        .channel('diagnostic-test')
+        .on('postgres_changes',
+          { event: '*', schema: 'public', table: 'club_check_ins' },
+          (payload) => {
+            log('REALTIME EVENT RECEIVED: ' + JSON.stringify(payload, null, 2), 'success');
+          }
+        )
+        .subscribe((status) => {
+          log(`Channel status: ${status}`, status === 'SUBSCRIBED' ? 'success' : 'error');
+
+          if (status === 'SUBSCRIBED') {
+            log('✓ Realtime is working! You should see updates when data changes.', 'success');
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+            log('✗ Realtime connection failed. Check your Supabase settings.', 'error');
+          }
+        });
+    }
+
+    async function testInsert() {
+      log('Testing insert to trigger realtime event...', 'info');
+
+      // Try to insert a test record
+      const { data, error } = await supabaseClient
+        .from('profiles')
+        .select('id')
+        .limit(1)
+        .single();
+
+      if (error) {
+        log('Error fetching test user: ' + error.message, 'error');
+        return;
+      }
+
+      const { data: insertData, error: insertError } = await supabaseClient
+        .from('club_check_ins')
+        .insert({
+          user_id: data.id
+        })
+        .select()
+        .single();
+
+      if (insertError) {
+        log('Error inserting: ' + insertError.message, 'error');
+      } else {
+        log('Inserted test check-in: ' + JSON.stringify(insertData), 'success');
+
+        // Delete it right away
+        await supabaseClient
+          .from('club_check_ins')
+          .delete()
+          .eq('id', insertData.id);
+
+        log('Deleted test check-in', 'info');
+      }
+    }
+
+    // Auto-start test
+    log('Page loaded. Click "Test Realtime Connection" to begin.', 'info');
+  </script>
+</body>
+</html>

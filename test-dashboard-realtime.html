@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dashboard Realtime Test</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+  <h1>Dashboard Realtime Test</h1>
+  <div id="status">Connecting...</div>
+  <div id="events"></div>
+
+  <script type="module">
+    const supabaseUrl = prompt('Enter Supabase URL:', 'https://your-project.supabase.co');
+    const supabaseKey = prompt('Enter Supabase Anon Key:');
+
+    const { createClient } = supabase;
+    const client = createClient(supabaseUrl, supabaseKey);
+
+    const statusEl = document.getElementById('status');
+    const eventsEl = document.getElementById('events');
+
+    function log(message) {
+      console.log(message);
+      const p = document.createElement('p');
+      p.textContent = `${new Date().toLocaleTimeString()}: ${message}`;
+      eventsEl.insertBefore(p, eventsEl.firstChild);
+    }
+
+    log('Setting up realtime subscriptions...');
+
+    const channel = client
+      .channel('dashboard-test')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'layouts' }, (payload) => {
+        log(`LAYOUTS changed: ${payload.eventType}`);
+        console.log('Full payload:', payload);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tracks' }, (payload) => {
+        log(`TRACKS changed: ${payload.eventType}`);
+        console.log('Full payload:', payload);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'check_ins' }, (payload) => {
+        log(`CHECK_INS changed: ${payload.eventType}`);
+        console.log('Full payload:', payload);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'club_check_ins' }, (payload) => {
+        log(`CLUB_CHECK_INS changed: ${payload.eventType}`);
+        console.log('Full payload:', payload);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_items' }, (payload) => {
+        log(`INVENTORY_ITEMS changed: ${payload.eventType}`);
+        console.log('Full payload:', payload);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_checkouts' }, (payload) => {
+        log(`INVENTORY_CHECKOUTS changed: ${payload.eventType}`);
+        console.log('Full payload:', payload);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, (payload) => {
+        log(`PROFILES changed: ${payload.eventType}`);
+        console.log('Full payload:', payload);
+      })
+      .subscribe((status) => {
+        log(`Subscription status: ${status}`);
+        statusEl.textContent = `Status: ${status}`;
+        if (status === 'SUBSCRIBED') {
+          statusEl.style.color = 'green';
+          log('Successfully subscribed! Make changes to the database and watch for events here.');
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          statusEl.style.color = 'red';
+        }
+      });
+  </script>
+</body>
+</html>
